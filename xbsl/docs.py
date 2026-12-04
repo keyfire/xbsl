@@ -16,6 +16,7 @@ panel (tree + HTML view).
 """
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from functools import lru_cache
@@ -36,10 +37,23 @@ MESSAGES = {
         "en": "'{member}' is declared by several types ({count}); ask for"
               " '{owner}.{member}' or look at type_members {owner}.",
     },
+    "docs.unknown-corpus": {
+        "ru": "Неизвестный раздел документации '{corpus}'. Допустимы: element, script, all.",
+        "en": "Unknown documentation corpus '{corpus}'. Valid values: element, script, all.",
+    },
 }
 i18n.register(MESSAGES)
 
 _DB_NAME = "docs.sqlite"
+#: Documentation corpora: platform 1C:Element (versioned), standalone 1C:Element.Script, or both.
+CORPUS_ELEMENT = "element"
+CORPUS_SCRIPT = "script"
+CORPUS_ALL = "all"
+CORPORA = (CORPUS_ELEMENT, CORPUS_SCRIPT, CORPUS_ALL)
+#: Page id prefix that unambiguously addresses the 1C:Element.Script corpus without colliding with 1C:Element.
+SCRIPT_ID_PREFIX = "script:"
+_ENV_SCRIPT_DOCS_DIR = "XBSL_SCRIPT_DOCS_DIR"
+_script_root_override: Path | None = None
 # Plain-text extraction for a short page summary (the metadata-tree category tooltip).
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
@@ -138,17 +152,73 @@ class _MemberPlace(NamedTuple):
     member: str
 
 
-def available(version: str | None = None) -> bool:
-    """Whether a documentation database exists for the data version."""
-    return dataset.has_data_file(_DB_NAME, version)
+def set_script_docs_root(path: str | os.PathLike[str] | None) -> None:
+    """Pin the 1C:Element.Script documentation directory for this process (None restores default)."""
+    global _script_root_override
+    _script_root_override = Path(path) if path is not None else None
+
+
+def script_docs_root() -> Path:
+    """Directory holding the standalone 1C:Element.Script docs.sqlite and its assets.
+
+    Resolution order: explicit set_script_docs_root() > env XBSL_SCRIPT_DOCS_DIR >
+    sibling `script/` next to the active 1C:Element data root (`<data_root>/../script`).
+    """
+    if _script_root_override is not None:
+        return _script_root_override
+    env = os.environ.get(_ENV_SCRIPT_DOCS_DIR)
+    if env:
+        return Path(env)
+    return dataset.data_root().parent / CORPUS_SCRIPT
+
+
+def _normalize_corpus(corpus: str | None) -> str:
+    if corpus is None or not str(corpus).strip():
+        return CORPUS_ELEMENT
+    value = str(corpus).strip().lower()
+    if value not in CORPORA:
+        raise ValueError(i18n.t("docs.unknown-corpus", corpus=corpus))
+    return value
+
+
+def _split_doc_id(doc_id: str, corpus: str | None = None) -> tuple[str, str]:
+    """Resolve (corpus, raw_id) from a possibly `script:`-prefixed page identifier."""
+    if doc_id.startswith(SCRIPT_ID_PREFIX):
+        return CORPUS_SCRIPT, doc_id[len(SCRIPT_ID_PREFIX):]
+    return _normalize_corpus(corpus), doc_id
+
+
+def available(version: str | None = None, corpus: str = CORPUS_ELEMENT) -> bool:
+    """Whether a documentation database exists for the selected corpus and version."""
+    selected = _normalize_corpus(corpus)
+    if selected == CORPUS_ELEMENT:
+        return dataset.has_data_file(_DB_NAME, version)
+    if selected == CORPUS_SCRIPT:
+        return (script_docs_root() / _DB_NAME).is_file()
+    return available(version, CORPUS_ELEMENT) or available(version, CORPUS_SCRIPT)
+
+
+def corpora(version: str | None = None) -> list[str]:
+    """Available documentation corpora in priority order."""
+    return [name for name in (CORPUS_ELEMENT, CORPUS_SCRIPT) if available(version, name)]
 
 
 def _open(version: str | None = None) -> sqlite3.Connection | None:
     """A fresh read-only connection (the caller must close it) or None if there is no database."""
-    if not available(version):
+    if not available(version, CORPUS_ELEMENT):
         return None
     from xbsl import data_storage
     return data_storage.open_docs(dataset.data_root(), dataset.resolve_version(version))
+
+
+def _open_script() -> sqlite3.Connection | None:
+    """A fresh read-only connection to the 1C:Element.Script docs.sqlite, or None if absent."""
+    path = script_docs_root() / _DB_NAME
+    if not path.is_file():
+        return None
+    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    return con
 
 
 def _fts_terms(query: str) -> list[str]:
@@ -168,6 +238,17 @@ def _match(con: sqlite3.Connection, expr: str, limit: int) -> list[sqlite3.Row]:
     return con.execute(
         "SELECT p.id, p.title, p.qualified, p.kind, p.availability, p.url,"
         "       snippet(pages_fts, 3, '', '', ' ... ', 12) AS snippet "
+        "FROM pages_fts f JOIN pages p ON p.id = f.id "
+        "WHERE pages_fts MATCH ? ORDER BY bm25(pages_fts) LIMIT ?",
+        (expr, limit),
+    ).fetchall()
+
+
+def _match_scored(con: sqlite3.Connection, expr: str, limit: int) -> list[sqlite3.Row]:
+    return con.execute(
+        "SELECT p.id, p.title, p.qualified, p.kind, p.availability, p.url,"
+        "       snippet(pages_fts, 3, '', '', ' ... ', 12) AS snippet,"
+        "       bm25(pages_fts) AS _rank "
         "FROM pages_fts f JOIN pages p ON p.id = f.id "
         "WHERE pages_fts MATCH ? ORDER BY bm25(pages_fts) LIMIT ?",
         (expr, limit),
@@ -197,40 +278,131 @@ def _by_coverage(con: sqlite3.Connection, terms: list[str], limit: int) -> list[
     return [dict(row) for _, row in ranked[:limit]]
 
 
-def search(query: str, limit: int = 10, version: str | None = None) -> list[dict]:
+def _search_corpus_scored(
+    con: sqlite3.Connection,
+    terms: list[str],
+    limit: int,
+    corpus_name: str,
+    *,
+    tag_corpus: bool,
+) -> list[tuple[int, int, float, dict]]:
+    """Search one connection and return (relaxed, -coverage, bm25, hit) tuples for merging."""
+    def format_hit(row: sqlite3.Row) -> dict:
+        item = {key: row[key] for key in row.keys() if key != "_rank"}
+        if corpus_name == CORPUS_SCRIPT:
+            item["id"] = SCRIPT_ID_PREFIX + item["id"]
+        if tag_corpus:
+            item["corpus"] = corpus_name
+        return item
+
+    strict = _match_scored(con, " ".join(terms), limit)
+    if strict or len(terms) == 1:
+        return [(0, -len(terms), float(r["_rank"]), format_hit(r)) for r in strict]
+    candidates = _match_scored(con, " OR ".join(terms), max(limit * 5, 50))
+    if not candidates:
+        return []
+    coverage = dict.fromkeys((row["id"] for row in candidates), 0)
+    for term in terms:
+        for row in con.execute("SELECT id FROM pages_fts WHERE pages_fts MATCH ?", (term,)):
+            if row["id"] in coverage:
+                coverage[row["id"]] += 1
+    ranked = sorted(enumerate(candidates), key=lambda pair: (-coverage[pair[1]["id"]], pair[0]))
+    return [
+        (1, -coverage[row["id"]], float(row["_rank"]), format_hit(row))
+        for _, row in ranked[:limit]
+    ]
+
+
+def search(
+    query: str,
+    limit: int = 10,
+    version: str | None = None,
+    corpus: str = CORPUS_ELEMENT,
+) -> list[dict]:
     """Full-text search over the documentation, bm25 ranking (best first).
 
     Words are required together first; when nothing carries them all, the search relaxes to
     "any of them" ranked by coverage instead of answering nothing (see `_by_coverage`).
+    `corpus` chooses `"element"` (1C:Element, default), `"script"` (1C:Element.Script), or
+    `"all"` (both corpora merged with each hit tagged by `"corpus"`).
     """
+    selected = _normalize_corpus(corpus)
     terms = _fts_terms(query)
     if not terms:
         return []
-    con = _open(version)
-    if con is None:
-        return []
-    try:
-        rows = _match(con, " ".join(terms), limit)
-        if rows or len(terms) == 1:
-            return [dict(r) for r in rows]
-        return _by_coverage(con, terms, limit)
-    finally:
-        con.close()
+    if selected == CORPUS_ELEMENT:
+        con = _open(version)
+        if con is None:
+            return []
+        try:
+            rows = _match(con, " ".join(terms), limit)
+            if rows or len(terms) == 1:
+                return [dict(r) for r in rows]
+            return _by_coverage(con, terms, limit)
+        finally:
+            con.close()
+    if selected == CORPUS_SCRIPT:
+        con = _open_script()
+        if con is None:
+            return []
+        try:
+            scored = _search_corpus_scored(con, terms, limit, CORPUS_SCRIPT, tag_corpus=True)
+            return [item for _, _, _, item in scored]
+        finally:
+            con.close()
+    combined: list[tuple[int, int, float, int, dict]] = []
+    for order, (name, opener) in enumerate(((CORPUS_ELEMENT, lambda: _open(version)),
+                                            (CORPUS_SCRIPT, _open_script))):
+        con = opener()
+        if con is None:
+            continue
+        try:
+            for relaxed, neg_cov, rank, item in _search_corpus_scored(
+                con, terms, limit, name, tag_corpus=True
+            ):
+                combined.append((relaxed, neg_cov, rank, order, item))
+        finally:
+            con.close()
+    combined.sort(key=lambda entry: (entry[0], entry[1], entry[2], entry[3]))
+    return [entry[4] for entry in combined[:limit]]
 
 
-def page(doc_id: str, version: str | None = None) -> dict | None:
-    """Full page record (with cleaned HTML) by its id, or None."""
-    con = _open(version)
+def _read_page(con: sqlite3.Connection | None, raw_id: str, corpus_name: str) -> dict | None:
     if con is None:
         return None
     try:
         row = con.execute(
             "SELECT id, kind, title, qualified, availability, url, html FROM pages WHERE id = ?",
-            (doc_id,),
+            (raw_id,),
         ).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        rec = dict(row)
+        if corpus_name == CORPUS_SCRIPT:
+            rec["id"] = SCRIPT_ID_PREFIX + rec["id"]
+            rec["corpus"] = CORPUS_SCRIPT
+        return rec
     finally:
         con.close()
+
+
+def page(doc_id: str, version: str | None = None, corpus: str | None = None) -> dict | None:
+    """Full page record (with cleaned HTML) by its id, or None.
+
+    A `script:`-prefixed id always reads from the 1C:Element.Script corpus; an unprefixed id
+    reads from `corpus` (`"element"` by default, `"script"`, or `"all"`).
+    """
+    if not doc_id:
+        return None
+    selected, raw_id = _split_doc_id(doc_id, corpus)
+    if selected == CORPUS_ELEMENT:
+        return _read_page(_open(version), raw_id, CORPUS_ELEMENT)
+    if selected == CORPUS_SCRIPT:
+        return _read_page(_open_script(), raw_id, CORPUS_SCRIPT)
+    return (
+        _read_page(_open(version), raw_id, CORPUS_ELEMENT)
+        or _read_page(_open_script(), raw_id, CORPUS_SCRIPT)
+    )
 
 
 def type_pages(version: str | None = None) -> list[dict]:
@@ -272,14 +444,7 @@ def guide_pages(version: str | None = None) -> list[dict]:
         con.close()
 
 
-def tree(version: str | None = None) -> list[dict]:
-    """Flat list of curated table-of-contents nodes - the consumer builds the tree.
-
-    Node: node (node id), parent (parent id, or None for a tab section), label (caption),
-    page (page id to link to, otherwise None), anchor (section id on the page for a heading
-    node), kind (section/category/link/heading).
-    """
-    con = _open(version)
+def _read_tree(con: sqlite3.Connection | None, *, prefix_pages: bool = False) -> list[dict]:
     if con is None:
         return []
     try:
@@ -287,14 +452,68 @@ def tree(version: str | None = None) -> list[dict]:
             "SELECT node, parent, ord, label, page, anchor, kind FROM tree "
             "ORDER BY parent IS NOT NULL, parent, ord"
         ).fetchall()
-        return [dict(r) for r in rows]
+        out = [dict(r) for r in rows]
+        if prefix_pages:
+            for item in out:
+                if item.get("page"):
+                    item["page"] = SCRIPT_ID_PREFIX + item["page"]
+        return out
     except sqlite3.OperationalError:
         return []  # old-schema database (no curated tree) - empty result rather than a failure
     finally:
         con.close()
 
 
-def for_symbol(name: str, version: str | None = None) -> str | None:
+def tree(version: str | None = None, corpus: str = CORPUS_ELEMENT) -> list[dict]:
+    """Flat list of curated table-of-contents nodes - the consumer builds the tree.
+
+    Node: node (node id), parent (parent id, or None for a tab section), label (caption),
+    page (page id to link to, otherwise None), anchor (section id on the page for a heading
+    node), kind (section/category/link/heading).
+    """
+    selected = _normalize_corpus(corpus)
+    if selected == CORPUS_ELEMENT:
+        return _read_tree(_open(version))
+    if selected == CORPUS_SCRIPT:
+        return _read_tree(_open_script(), prefix_pages=True)
+    nodes = _read_tree(_open(version))
+    script_nodes = _read_tree(_open_script(), prefix_pages=True)
+    if not script_nodes:
+        return nodes
+    offset = max((n["node"] for n in nodes), default=0)
+    root_ord = sum(1 for n in nodes if n["parent"] is None)
+    for item in script_nodes:
+        shifted = dict(item)
+        shifted["node"] = item["node"] + offset
+        if item["parent"] is not None:
+            shifted["parent"] = item["parent"] + offset
+        else:
+            shifted["ord"] = item["ord"] + root_ord
+        nodes.append(shifted)
+    return nodes
+
+
+def _for_symbol_in(con: sqlite3.Connection | None, name: str, *, prefix: str = "") -> str | None:
+    if con is None:
+        return None
+    try:
+        found = _page_of(con, name)
+        if found is not None:
+            return prefix + found
+        russian = terms.russian(name, "types") or terms.common_russian(name)
+        if russian and russian != name:
+            found = _page_of(con, russian)
+            return (prefix + found) if found is not None else None
+        return None
+    finally:
+        con.close()
+
+
+def for_symbol(
+    name: str,
+    version: str | None = None,
+    corpus: str = CORPUS_ELEMENT,
+) -> str | None:
     """Page id for a symbol/type name on a CONFIDENT match, otherwise None.
 
     A match is an exact title or the last qualifier segment (`Стд::...::Массив`); for a
@@ -315,20 +534,18 @@ def for_symbol(name: str, version: str | None = None) -> str | None:
     more under its Russian spelling, so `Array` answers with the page of the type it names
     instead of with nothing at all.
     """
+    selected = _normalize_corpus(corpus)
     if not name:
         return None
     name = name.strip()
-    con = _open(version)
-    if con is None:
-        return None
-    try:
-        found = _page_of(con, name)
-        if found is not None:
-            return found
-        russian = terms.russian(name, "types") or terms.common_russian(name)
-        return _page_of(con, russian) if russian and russian != name else None
-    finally:
-        con.close()
+    if selected == CORPUS_ELEMENT:
+        return _for_symbol_in(_open(version), name)
+    if selected == CORPUS_SCRIPT:
+        return _for_symbol_in(_open_script(), name, prefix=SCRIPT_ID_PREFIX)
+    return (
+        _for_symbol_in(_open(version), name)
+        or _for_symbol_in(_open_script(), name, prefix=SCRIPT_ID_PREFIX)
+    )
 
 
 def _page_of(con: sqlite3.Connection, name: str) -> str | None:
@@ -354,7 +571,11 @@ def _page_of(con: sqlite3.Connection, name: str) -> str | None:
     return byq["id"] if byq else None
 
 
-def member_places(name: str, version: str | None = None) -> tuple[str, list[tuple[str, str]]]:
+def member_places(
+    name: str,
+    version: str | None = None,
+    corpus: str = CORPUS_ELEMENT,
+) -> tuple[str, list[tuple[str, str]]]:
     """(the spelling the PAGES use, [(title, page id)] of the pages that define the member).
 
     A member has no page of its own - it is an h3 heading inside a type reference or a guide
@@ -366,13 +587,27 @@ def member_places(name: str, version: str | None = None) -> tuple[str, list[tupl
     written in: an English name comes back as the Russian one the headings carry, and the
     block of the member is looked up under that. Empty for a name no type declares.
     """
-    member, places = _member_places(name, version)
-    return member, list(dict.fromkeys((place.title, place.page_id) for place in places))
+    selected = _normalize_corpus(corpus)
+    if selected == CORPUS_ALL:
+        member, places = _member_places(name, version, CORPUS_ELEMENT)
+        if not places:
+            member, places = _member_places(name, version, CORPUS_SCRIPT)
+            prefix = SCRIPT_ID_PREFIX
+        else:
+            prefix = ""
+        return member, list(dict.fromkeys((place.title, prefix + place.page_id) for place in places))
+    member, places = _member_places(name, version, selected)
+    prefix = SCRIPT_ID_PREFIX if selected == CORPUS_SCRIPT else ""
+    return member, list(dict.fromkeys((place.title, prefix + place.page_id) for place in places))
 
 
-def _member_places(name: str, version: str | None = None) -> tuple[str, list[_MemberPlace]]:
+def _member_places(
+    name: str,
+    version: str | None = None,
+    corpus: str = CORPUS_ELEMENT,
+) -> tuple[str, list[_MemberPlace]]:
     """The member spelling used by its heading and every page section that defines it."""
-    index = _member_index(version)
+    index = _member_index(version, corpus)
     for spelling in (name, terms.common_russian(name) if name else None):
         places = index.get(_member_key(spelling)) if spelling else None
         if places:
@@ -414,7 +649,11 @@ def member_block(html: str, member: str, section: str | set[str] | None = None) 
     return (title, "\n".join(blocks)) if blocks else None
 
 
-def member_doc(name: str, version: str | None = None) -> dict:
+def member_doc(
+    name: str,
+    version: str | None = None,
+    corpus: str = CORPUS_ELEMENT,
+) -> dict:
     """The documentation of a MEMBER by a (possibly qualified) name - one answer for every surface.
 
     `Substring` and `String.Find` alike: the hint narrows to the type it names or to the
@@ -431,8 +670,14 @@ def member_doc(name: str, version: str | None = None) -> dict:
     anchor - before this, each surface answered a member with whatever full-text search
     happened to rank first.
     """
+    selected = _normalize_corpus(corpus)
+    if selected == CORPUS_ALL:
+        return (
+            member_doc(name, version=version, corpus=CORPUS_ELEMENT)
+            or member_doc(name, version=version, corpus=CORPUS_SCRIPT)
+        )
     hint, dot, tail = (name or "").strip().rpartition(".")
-    member, places = _member_places(tail if dot else (name or "").strip(), version)
+    member, places = _member_places(tail if dot else (name or "").strip(), version, selected)
     if not places:
         return {}
     if dot and hint:
@@ -442,7 +687,7 @@ def member_doc(name: str, version: str | None = None) -> dict:
         return {"member": member, "owners": [title for title, _page in owners]}
     place = places[0]
     sections = {item.section for item in places}
-    rec = page(place.page_id, version)
+    rec = page(place.page_id, version, corpus=selected)
     found = member_block((rec or {}).get("html") or "", place.member, section=sections)
     if rec is None or found is None:  # pragma: no cover - the index is built from that page
         return {}
@@ -483,9 +728,21 @@ def _declaring_places(owners: list[_MemberPlace], hint: str) -> list[_MemberPlac
     return [place for place in owners if place.title.lower() in ancestors]
 
 
-def _member_index(version: str | None = None) -> dict[str, tuple[_MemberPlace, ...]]:
-    """The member index of the data version, built once per file and rebuilt when it changes."""
-    if not available(version):
+def _member_index(
+    version: str | None = None,
+    corpus: str = CORPUS_ELEMENT,
+) -> dict[str, tuple[_MemberPlace, ...]]:
+    """The member index of the corpus/version, built once per file and rebuilt when it changes."""
+    if corpus == CORPUS_SCRIPT:
+        path = script_docs_root() / _DB_NAME
+        if not path.is_file():
+            return {}
+        try:
+            stat = path.stat()
+        except OSError:  # pragma: no cover - the file vanished between the check and the stat
+            return {}
+        return _member_index_cached(str(path), stat.st_mtime, stat.st_size, None)
+    if not available(version, CORPUS_ELEMENT):
         return {}
     from xbsl import data_storage
     resolved = dataset.resolve_version(version)
@@ -639,30 +896,48 @@ def _summarize(html: str) -> str:
     return _SENTENCE_RE.split(text, maxsplit=1)[0][:240] if text else ""
 
 
-def summary(doc_id: str, version: str | None = None) -> str:
+def summary(doc_id: str, version: str | None = None, corpus: str | None = None) -> str:
     """A one-sentence plain-text description of a page - the metadata-tree category tooltip."""
-    rec = page(doc_id, version)
+    rec = page(doc_id, version, corpus=corpus)
     return _summarize(rec.get("html") or "") if rec else ""
 
 
-def asset(asset_id: str, version: str | None = None) -> dict | None:
+def _script_asset(asset_id: str) -> bytes | None:
+    root = script_docs_root().resolve()
+    target = (root / asset_id).resolve()
+    if not target.is_relative_to(root) or not target.is_file():
+        return None
+    return target.read_bytes()
+
+
+def asset(
+    asset_id: str,
+    version: str | None = None,
+    corpus: str = CORPUS_ELEMENT,
+) -> dict | None:
     """Image bytes by its id (`assets/...`) with mime - a file next to the database, or None.
 
     Images are stored not in the database but as files in `<root>/<version>/assets/...`
-    (git-lfs). The path is confined to the assets subdirectory - no escaping the bundle.
+    (git-lfs) or `<script_root>/assets/...`. The path is confined to the assets subdirectory.
     """
-    if not asset_id.startswith("assets/") or ".." in asset_id:
+    selected, raw_id = _split_doc_id(asset_id, corpus)
+    if not raw_id.startswith("assets/") or ".." in raw_id or "\\" in raw_id:
         return None
-    try:
-        ver = dataset.resolve_version(version)
-    except dataset.DatasetError:
-        return None
-    from xbsl import data_storage
-    content = data_storage.asset(dataset.data_root(), ver, asset_id)
+    content: bytes | None = None
+    if selected in (CORPUS_ELEMENT, CORPUS_ALL):
+        try:
+            ver = dataset.resolve_version(version)
+        except dataset.DatasetError:
+            ver = None
+        if ver is not None:
+            from xbsl import data_storage
+            content = data_storage.asset(dataset.data_root(), ver, raw_id)
+    if content is None and selected in (CORPUS_SCRIPT, CORPUS_ALL):
+        content = _script_asset(raw_id)
     if content is None:
         return None
     return {
         "id": asset_id,
-        "mime": _MIME.get(Path(asset_id).suffix.lower(), "application/octet-stream"),
+        "mime": _MIME.get(Path(raw_id).suffix.lower(), "application/octet-stream"),
         "bytes": content,
     }

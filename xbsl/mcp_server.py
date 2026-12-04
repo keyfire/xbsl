@@ -878,7 +878,12 @@ def lint_source(
     return payload
 
 
-def _page_as_text(doc_id: str | None, brief: bool = False, section: str = "") -> dict:
+def _page_as_text(
+    doc_id: str | None,
+    brief: bool = False,
+    section: str = "",
+    corpus: str = docs.CORPUS_ELEMENT,
+) -> dict:
     """A documentation page as plain text (not HTML) in the shape asked for - whole, brief, or one section.
 
     Whole: the record with the article as `text`. Brief: the record without the url and the
@@ -889,7 +894,14 @@ def _page_as_text(doc_id: str | None, brief: bool = False, section: str = "") ->
     text of that section alone; an unknown one answers with an error and the names to choose
     from rather than with nothing. `section` wins over `brief`. Empty object without a page.
     """
-    page = docs.page(doc_id) if doc_id else None
+    if not doc_id:
+        return {}
+    selected = docs._normalize_corpus(corpus)
+    page = (
+        docs.page(doc_id)
+        if selected == docs.CORPUS_ELEMENT
+        else docs.page(doc_id, corpus=selected)
+    )
     if page is None:
         return {}
     page = dict(page)
@@ -915,22 +927,42 @@ def _page_as_text(doc_id: str | None, brief: bool = False, section: str = "") ->
 
 
 @mcp.tool()
-def docs_search(query: str, limit: int = 10) -> list[dict] | dict:
-    """Full-text search over the 1C:Element documentation.
+def docs_search(query: str, limit: int = 10, corpus: str = "element") -> list[dict] | dict:
+    """Full-text search over the 1C:Element and 1C:Element.Script documentation.
 
-    Covers stdlib types, their methods, properties and parameters. Returns ranked hits
-    (best first): id, title, qualified name, kind, availability and a text snippet. Pass a hit's
-    id to docs_page to read the full article. Empty list if the docs data is not installed.
+    Covers stdlib types, their methods, properties, parameters and language guides.
+    `corpus` chooses which documentation to search: `"element"` (default, 1C:Element platform),
+    `"script"` (1C:Element.Script standalone scripting language), or `"all"` (both corpora,
+    with each hit tagged by `"corpus"`). Hits from `"script"` carry the `script:` id prefix
+    and can be passed directly to `docs_page` without repeating `corpus`.
+
+    Returns ranked hits (best first): id, title, qualified name, kind, availability and a text
+    snippet. Empty list if the selected docs data is not installed.
 
     A multi-word query answers with the pages carrying every word; when no page carries them
     all, it relaxes to the pages carrying the most of them - so asking in a phrase is safe.
     """
-    return docs.search(query, limit=limit)
+    try:
+        selected = docs._normalize_corpus(corpus)
+        if selected == docs.CORPUS_ELEMENT:
+            return docs.search(query, limit=limit)
+        return docs.search(query, limit=limit, corpus=selected)
+    except ValueError as exc:
+        return {"error": str(exc)}
 
 
 @mcp.tool()
-def docs_page(id: str, brief: bool = False, section: str = "") -> dict:
+def docs_page(
+    id: str,
+    brief: bool = False,
+    section: str = "",
+    corpus: str = "element",
+) -> dict:
     """Read a documentation page by its id (obtained from docs_search or docs_symbol).
+
+    Supports both 1C:Element (`corpus="element"`, default) and 1C:Element.Script
+    (`corpus="script"`, or `"all"`). A `script:`-prefixed id from `docs_search` or
+    `docs_symbol` opens from 1C:Element.Script automatically without repeating `corpus`.
 
     Returns id, kind, title, qualified name, availability and the article as plain text.
     Empty object if there is no such page (or the docs data is not installed).
@@ -946,10 +978,13 @@ def docs_page(id: str, brief: bool = False, section: str = "") -> dict:
     well as the pages' own Russian headings. An unknown section answers {"error", "id",
     "sections"} so the next call can pick a real one; `section` wins over `brief`.
     """
-    return _page_as_text(id, brief=brief, section=section)
+    try:
+        return _page_as_text(id, brief=brief, section=section, corpus=corpus)
+    except ValueError as exc:
+        return {"error": str(exc)}
 
 
-def _member_as_text(name: str) -> dict:
+def _member_as_text(name: str, corpus: str = docs.CORPUS_ELEMENT) -> dict:
     """A MEMBER by name: the page of the type that declares it, that member's block as text.
 
     A member has no page of its own, so `docs.for_symbol` answers with nothing for one - and
@@ -958,7 +993,12 @@ def _member_as_text(name: str) -> dict:
     how to ask again. `Type.Member` narrows, and a type that only INHERITS the member narrows
     to the ancestor that declares it - that is where the documentation is.
     """
-    found = docs.member_doc(name)
+    selected = docs._normalize_corpus(corpus)
+    found = (
+        docs.member_doc(name)
+        if selected == docs.CORPUS_ELEMENT
+        else docs.member_doc(name, corpus=selected)
+    )
     if not found:
         return {}
     owners = found.get("owners")
@@ -978,9 +1018,17 @@ def _member_as_text(name: str) -> dict:
 
 
 @mcp.tool()
-def docs_symbol(name: str, brief: bool = False, section: str = "") -> dict:
+def docs_symbol(
+    name: str,
+    brief: bool = False,
+    section: str = "",
+    corpus: str = "element",
+) -> dict:
     """Find the documentation of a symbol by name - a TYPE ("Array", "Query") or a MEMBER
-    of one ("Substring", "String.Find").
+    of one ("Substring", "String.Find") in 1C:Element or 1C:Element.Script.
+
+    `corpus` chooses `"element"` (default, 1C:Element platform), `"script"`
+    (1C:Element.Script), or `"all"` (1C:Element first, then 1C:Element.Script).
 
     A type answers with its page, in the same shape as docs_page and with the same `brief`
     and `section` modes: the whole page is for reading it, `brief=True` for "which page is it
@@ -997,10 +1045,18 @@ def docs_symbol(name: str, brief: bool = False, section: str = "") -> dict:
     Either spelling of a name works (`Array`, `Substring`). It does not guess - when nothing
     matches, the answer is an empty object and docs_search is the way to candidates.
     """
-    page_id = docs.for_symbol(name)
-    if page_id:
-        return _page_as_text(page_id, brief=brief, section=section)
-    return _member_as_text(name)
+    try:
+        selected = docs._normalize_corpus(corpus)
+        page_id = (
+            docs.for_symbol(name)
+            if selected == docs.CORPUS_ELEMENT
+            else docs.for_symbol(name, corpus=selected)
+        )
+        if page_id:
+            return _page_as_text(page_id, brief=brief, section=section, corpus=selected)
+        return _member_as_text(name, corpus=selected)
+    except ValueError as exc:
+        return {"error": str(exc)}
 
 
 @mcp.tool()
