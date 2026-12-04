@@ -1798,26 +1798,31 @@ def _make_server() -> "LanguageServer":
         return STATE.ci or {"enabled": False, "adopted": False}
 
     @server.feature("xbsl/docsAvailable")
-    def _docs_available(_params: object = None) -> dict:
-        return {"available": docs.available()}
+    def _docs_available(params: object = None) -> dict:
+        corpus = str(_param(params, "corpus", docs.CORPUS_ELEMENT) or docs.CORPUS_ELEMENT)
+        return {"available": docs.available(corpus=corpus), "corpora": docs.corpora()}
 
     @server.feature("xbsl/docsSearch")
     def _docs_search(params: object) -> dict:
         query = str(_param(params, "query", "") or "")
         limit = int(_param(params, "limit", 20) or 20)
-        return {"hits": docs.search(query, limit=limit)}
+        corpus = str(_param(params, "corpus", docs.CORPUS_ELEMENT) or docs.CORPUS_ELEMENT)
+        return {"hits": docs.search(query, limit=limit, corpus=corpus)}
 
     @server.feature("xbsl/docsPage")
     def _docs_page(params: object) -> dict:
-        return docs.page(str(_param(params, "id", "") or "")) or {}
+        corpus = _param(params, "corpus", None)
+        return docs.page(str(_param(params, "id", "") or ""), corpus=str(corpus) if corpus else None) or {}
 
     @server.feature("xbsl/docsTree")
-    def _docs_tree(_params: object = None) -> dict:
-        return {"nodes": docs.tree()}
+    def _docs_tree(params: object = None) -> dict:
+        corpus = str(_param(params, "corpus", docs.CORPUS_ELEMENT) or docs.CORPUS_ELEMENT)
+        return {"nodes": docs.tree(corpus=corpus)}
 
     @server.feature("xbsl/docsAsset")
     def _docs_asset(params: object) -> dict:
-        a = docs.asset(str(_param(params, "id", "") or ""))
+        corpus = str(_param(params, "corpus", docs.CORPUS_ELEMENT) or docs.CORPUS_ELEMENT)
+        a = docs.asset(str(_param(params, "id", "") or ""), corpus=corpus)
         if not a:
             return {}
         return {"id": a["id"], "mime": a["mime"], "base64": base64.b64encode(a["bytes"]).decode("ascii")}

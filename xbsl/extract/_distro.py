@@ -261,7 +261,11 @@ def packed_step(function):
         import tempfile
         from xbsl import data_storage, dataset
         values = list(sys.argv[1:] if argv is None else argv)
-        if any(arg in ("--help", "-h", "--out") or arg.startswith("--out=") for arg in values):
+        if any(
+            arg in ("--help", "-h", "--out", "--site")
+            or arg.startswith(("--out=", "--site="))
+            for arg in values
+        ):
             return function(values)
         probe = argparse.ArgumentParser(add_help=False)
         probe.add_argument("--data-dir")

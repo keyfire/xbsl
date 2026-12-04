@@ -37,13 +37,22 @@ schema, the query language and the glossary.
 
 ```sh
 python tools/extract_docs.py --dist "$ELEMENT_DIST"
+python tools/extract_docs.py --site "$SCRIPT_MIRROR" --out data/script/docs.sqlite
 ```
 
+A standalone Docusaurus documentation mirror (such as 1C:Element.Script) can be extracted with
+`--site` from a directory or a zip archive into a sibling `script/docs.sqlite` next to the
+1C:Element data directory (`<data_root>/../script/docs.sqlite`). Set `XBSL_SCRIPT_DOCS_DIR` to
+point at another directory.
+
 `docs.sqlite` is read by the `xbsl.docs` API: `search`, `page`, `tree`, `for_symbol`, `asset`,
-plus the pure `sections` and `summarize` over a page's HTML. With no database the search is simply
-empty. `for_symbol` never answers with a page of the property references or of the glossary: their
-titles repeat the names of types, members and variables, so search and the tree reach those pages
-instead. The MCP tools and the VS Code extension documentation panel use this API.
+plus the pure `sections` and `summarize` over a page's HTML. Pass `corpus="element"` (default),
+`corpus="script"`, or `corpus="all"` to choose the documentation source; `script:`-prefixed page
+identifiers open from 1C:Element.Script directly without colliding with 1C:Element paths. With no
+database the search is simply empty. `for_symbol` never answers with a page of the property
+references or of the glossary: their titles repeat the names of types, members and variables, so
+search and the tree reach those pages instead. The MCP tools and the VS Code extension
+documentation panel use this API.
 
 ## Retired interface components
 

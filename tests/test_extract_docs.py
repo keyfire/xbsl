@@ -371,3 +371,81 @@ def test_build_takes_the_glossary_panel(tmp_path, monkeypatch):
     ids, sections = _built(tmp_path, dist)
     assert term not in ids
     assert sections == ["Руководство разработчика"]
+
+
+def _script_mirror_files() -> dict[str, bytes]:
+    """Synthetic Docusaurus mirror with a custom URL prefix (/console/help/lang/docs/)."""
+    prefix = ex.SCRIPT_SITE_PREFIX
+    js = (
+        'x={"developer":[{"type":"link","label":"Обзор языка",'
+        f'"href":"{prefix}topics/overview"}}],'
+        '"stdlibScript":[{"type":"link","label":"КлиентHttp",'
+        f'"href":"{prefix}stdlib/Std/Http/HttpClient_ru"}}]}}'
+    )
+    overview = _page(
+        "Обзор языка",
+        f'<p>См. <a href="{prefix}stdlib/Std/Http/HttpClient_ru/">КлиентHttp</a>.</p>'
+        f'<p><img src="{prefix}assets/images/scheme.png" alt="s"></p>',
+    )
+    http_client = _page(
+        "КлиентHttp",
+        "<p><code>Стд::Http::КлиентHttp</code></p>"
+        '<h2 id="иерархия-типа">Иерархия типа</h2><p>Клиент запросов.</p>',
+    )
+    sitemap = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f"<urlset><url><loc>{prefix}topics/overview/</loc></url></urlset>"
+    )
+    return {
+        "assets/js/sidebar.js": js.encode("utf-8"),
+        "topics/overview/index.html": overview.encode("utf-8"),
+        "stdlib/Std/Http/HttpClient_ru/index.html": http_client.encode("utf-8"),
+        "assets/images/scheme.png": b"\x89PNG\r\n\x1a\n",
+        "sitemap.xml": sitemap.encode("utf-8"),
+    }
+
+
+def test_build_site_from_directory_and_zip_mirror(tmp_path):
+    """Generic Docusaurus extraction handles directory and nested zip mirrors with custom prefixes."""
+    import sqlite3
+    import zipfile
+
+    files = _script_mirror_files()
+    mirror_dir = tmp_path / "mirror_dir" / "host" / "console" / "help" / "lang" / "docs"
+    for rel, data in files.items():
+        target = mirror_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    out_dir_db = tmp_path / "out_dir" / "docs.sqlite"
+    pages, nodes = ex.build_site(tmp_path / "mirror_dir", out_dir_db)
+    assert pages == 2 and nodes > 0
+    assert (out_dir_db.parent / "assets" / "images" / "scheme.png").is_file()
+
+    con = sqlite3.connect(out_dir_db)
+    try:
+        rows = {
+            row[0]: row for row in con.execute(
+                "SELECT id, kind, title, qualified, url, html FROM pages"
+            )
+        }
+        sections = [row[0] for row in con.execute("SELECT label FROM tree WHERE parent IS NULL ORDER BY ord")]
+    finally:
+        con.close()
+
+    assert set(rows) == {"topics/overview", "stdlib/Std/Http/HttpClient_ru"}
+    assert rows["stdlib/Std/Http/HttpClient_ru"][1] == "type"
+    assert rows["stdlib/Std/Http/HttpClient_ru"][3] == "Стд::Http::КлиентHttp"
+    assert rows["topics/overview"][4] == "https://1cmycloud.com/console/help/lang/docs/topics/overview/"
+    assert '<a href="#stdlib/Std/Http/HttpClient_ru">КлиентHttp</a>' in rows["topics/overview"][5]
+    assert '<img src="assets/images/scheme.png">' in rows["topics/overview"][5]
+    assert sections == ["Язык 1С:Элемент", "Типы языка 1С:Элемент.Скрипт"]
+
+    mirror_zip = tmp_path / "mirror.zip"
+    with zipfile.ZipFile(mirror_zip, "w") as zf:
+        for rel, data in files.items():
+            zf.writestr("site/console/help/lang/docs/" + rel, data)
+
+    out_zip_db = tmp_path / "out_zip" / "docs.sqlite"
+    assert ex.main(["--site", str(mirror_zip), "--out", str(out_zip_db)]) == 0
+    assert out_zip_db.is_file()
