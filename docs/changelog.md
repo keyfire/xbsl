@@ -25,6 +25,17 @@ requests: an entry without such a link is unfinished, because the reader has no 
 to the code and the reasoning behind it. Internal identifiers of 1C:Element have no place in an
 entry either - say what the behaviour was, not which class name was compared.
 
+## 2026-12-04 – 1.4.0
+
+### Added
+
+- **Search and read 1C:Element.Script documentation offline.** Pass `corpus="script"` or
+  `corpus="all"` to `xbsl.docs`, MCP tools (`docs_search`, `docs_page`, `docs_symbol`), and
+  LSP documentation requests. Script page identifiers carry the `script:` prefix and open in
+  `docs_page` directly without colliding with 1C:Element paths. Extract a Docusaurus mirror
+  into `script/docs.sqlite` with `tools/extract_docs.py --site`.
+  ([#181](https://github.com/keyfire/xbsl/pull/181))
+
 ## 2026-11-14 – 1.3.0
 
 ### Added
