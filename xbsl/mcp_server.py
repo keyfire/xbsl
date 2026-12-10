@@ -234,6 +234,30 @@ def _as_set(value: list[str] | None) -> set[str] | None:
     return set(value) if value else None
 
 
+def _resolve_param(
+    canonical: str,
+    value: str | None,
+    **aliases: str | None,
+) -> tuple[str | None, str | None]:
+    """Resolve a canonical parameter and its accepted aliases.
+
+    Returns `(resolved, None)` on success or `(None, error)` when neither the canonical
+    parameter nor any alias carries a non-blank value, or when two supplied parameters
+    disagree. Passing the same value under both names is accepted.
+    """
+    provided: list[tuple[str, str]] = []
+    for param_name, raw in ((canonical, value), *aliases.items()):
+        if raw is not None and raw.strip():
+            provided.append((param_name, raw))
+    if not provided:
+        return None, i18n.t("mcp.param-required", param=canonical, aliases=", ".join(aliases))
+    first_name, first_value = provided[0]
+    for other_name, other_value in provided[1:]:
+        if other_value != first_value:
+            return None, i18n.t("mcp.param-conflict", first=first_name, second=other_name)
+    return first_value, None
+
+
 def _forbid_unknown_arguments() -> None:
     """Make a misspelled argument an ERROR instead of a silent no-op.
 
@@ -857,18 +881,26 @@ def baseline_prune(
 
 @mcp.tool()
 def lint_source(
-    filename: str,
-    content: str,
+    filename: str | None = None,
+    content: str | None = None,
     select: list[str] | None = None,
     ignore: list[str] | None = None,
+    path: str | None = None,
 ) -> dict:
     """Check in-memory content (e.g. before writing the file).
 
-    filename - name with an extension (.xbsl/.yaml); sets the kind and appears in positions;
+    filename - name with an extension (.xbsl/.yaml); sets the kind and appears in positions
+               (`path` is accepted as an alias for `filename`);
     content  - the source text.
     Only per-file rules run (cross-file rules need the whole project).
     """
-    src = load_text(filename, content)
+    target, error = _resolve_param("filename", filename, path=path)
+    if error:
+        return {"error": error}
+    if content is None:
+        return {"error": i18n.t("mcp.param-required-single", param="content")}
+    assert target is not None
+    src = load_text(target, content)
     chosen = (_as_set(select), _as_set(ignore))
     diags = run_sources([src], select=chosen[0], ignore=chosen[1], scopes=("file",))
     payload = report.report(diags, 1)
@@ -1019,14 +1051,16 @@ def _member_as_text(name: str, corpus: str = docs.CORPUS_ELEMENT) -> dict:
 
 @mcp.tool()
 def docs_symbol(
-    name: str,
+    name: str | None = None,
     brief: bool = False,
     section: str = "",
     corpus: str = "element",
+    symbol: str | None = None,
 ) -> dict:
     """Find the documentation of a symbol by name - a TYPE ("Array", "Query") or a MEMBER
     of one ("Substring", "String.Find") in 1C:Element or 1C:Element.Script.
 
+    `symbol` is accepted as an alias for `name`.
     `corpus` chooses `"element"` (default, 1C:Element platform), `"script"`
     (1C:Element.Script), or `"all"` (1C:Element first, then 1C:Element.Script).
 
@@ -1045,50 +1079,63 @@ def docs_symbol(
     Either spelling of a name works (`Array`, `Substring`). It does not guess - when nothing
     matches, the answer is an empty object and docs_search is the way to candidates.
     """
+    target, error = _resolve_param("name", name, symbol=symbol)
+    if error:
+        return {"error": error}
+    assert target is not None
     try:
         selected = docs._normalize_corpus(corpus)
         page_id = (
-            docs.for_symbol(name)
+            docs.for_symbol(target)
             if selected == docs.CORPUS_ELEMENT
-            else docs.for_symbol(name, corpus=selected)
+            else docs.for_symbol(target, corpus=selected)
         )
         if page_id:
             return _page_as_text(page_id, brief=brief, section=section, corpus=selected)
-        return _member_as_text(name, corpus=selected)
+        return _member_as_text(target, corpus=selected)
     except ValueError as exc:
         return {"error": str(exc)}
 
 
 @mcp.tool()
-def type_members(name: str) -> dict:
+def type_members(
+    name: str | None = None,
+    type: str | None = None,
+    type_name: str | None = None,
+) -> dict:
     """Members of a stdlib type in one compact answer: what can follow the dot and what
     the calls return.
 
     Returns {type, properties, methods: {name: return-type root or null}, facets?} - much
     cheaper than reading the full docs page when only the member list matters. `name`
     takes both name forms (Массив / Array) and entity facets (ДвоичныйОбъект.Ссылка);
-    for an aggregate the `facets` list names its record/reference types. An unknown name
+    for an aggregate the `facets` list names its record/reference types. `type` and
+    `type_name` are accepted as aliases for `name`. An unknown name
     returns {"error", "close_matches"}.
     """
+    target, error = _resolve_param("name", name, type=type, type_name=type_name)
+    if error:
+        return {"error": error}
+    assert target is not None
     try:
         catalog = dataset.load_json("stdlib.json")
     except dataset.DatasetError:
         return {"error": "данные Элемента не установлены"}
     facet_members = catalog.get("facet_members") or {}
     members = {**(catalog.get("type_members") or {}), **facet_members}
-    rec = members.get(name)
+    rec = members.get(target)
     if rec is None:
         return {
-            "error": f"тип '{name}' не найден в каталоге stdlib",
-            "close_matches": difflib.get_close_matches(name, members, n=5, cutoff=0.6),
+            "error": f"тип '{target}' не найден в каталоге stdlib",
+            "close_matches": difflib.get_close_matches(target, members, n=5, cutoff=0.6),
         }
-    returns = (catalog.get("member_types") or {}).get(name, {})
+    returns = (catalog.get("member_types") or {}).get(target, {})
     out = {
-        "type": name,
+        "type": target,
         "properties": rec.get("properties", []),
         "methods": {m: returns.get(m) for m in rec.get("methods", [])},
     }
-    facets = sorted(k for k in facet_members if k.startswith(name + "."))
+    facets = sorted(k for k in facet_members if k.startswith(target + "."))
     if facets:
         out["facets"] = facets
     return out
