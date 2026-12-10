@@ -154,6 +154,18 @@ _CORE_MESSAGES = {
               "changed one file at a time - run the command for each project separately, or "
               "name the file",
     },
+    "mcp.param-required": {
+        "ru": "Укажите параметр {param} (допустимы также: {aliases}).",
+        "en": "Provide parameter '{param}' (aliases: {aliases}).",
+    },
+    "mcp.param-required-single": {
+        "ru": "Укажите обязательный параметр {param}.",
+        "en": "Provide required parameter '{param}'.",
+    },
+    "mcp.param-conflict": {
+        "ru": "Параметры {first} и {second} переданы с разными значениями – укажите один из них.",
+        "en": "Parameters '{first}' and '{second}' were passed with different values - pass only one.",
+    },
     "code/unused-method.off": {
         "ru": "признак мёртвого кода неотличим от вызова по имени: метод могут звать строкой из HTML-вставки или ключом yaml. Проверка нарочно консервативна, но остаток ложных возможен – включайте, когда ищете мёртвый код целенаправленно",
         "en": "a dead method is indistinguishable from one called by name: a string inside an HTML insert or a yaml key. The check is deliberately conservative, yet false positives remain - enable it when you are hunting dead code on purpose",

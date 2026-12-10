@@ -406,10 +406,15 @@ def _baseline_prune(arguments: dict) -> Built:
 
 
 def _lint_source(arguments: dict) -> Built:
-    filename, content = arguments.get("filename"), arguments.get("content")
-    if not filename or not isinstance(content, str):
+    raw_filename, raw_path = arguments.get("filename"), arguments.get("path")
+    filename = raw_filename if isinstance(raw_filename, str) and raw_filename.strip() else None
+    path = raw_path if isinstance(raw_path, str) and raw_path.strip() else None
+    if filename and path and filename != path:
         return None
-    name = filename
+    resolved, content = filename or path, arguments.get("content")
+    if not resolved or not isinstance(content, str):
+        return None
+    name = resolved
     if not os.path.isabs(name):
         # The rules read the disk next to the name - the paired yaml, the element a module
         # belongs to - and the tool reads a relative name against the server's folder. The
@@ -419,7 +424,7 @@ def _lint_source(arguments: dict) -> Built:
     # --no-baseline: the tool applies none, and the CLI would look for one above the name.
     argv = ("--stdin", *_option("--filename", name), "--no-baseline",
             *_rules(arguments, "select", "ignore"), "--format", "json")
-    staged = _stage(content.encode("utf-8"), os.path.splitext(filename)[1])
+    staged = _stage(content.encode("utf-8"), os.path.splitext(resolved)[1])
     if staged:
         return [Run(argv, staged)], i18n.t("mcpcli.stdin-staged", path=staged)
     return [Run(argv)], i18n.t("mcpcli.stdin-unstaged")
