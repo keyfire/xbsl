@@ -25,6 +25,16 @@ requests: an entry without such a link is unfinished, because the reader has no 
 to the code and the reasoning behind it. Internal identifiers of 1C:Element have no place in an
 entry either - say what the behaviour was, not which class name was compared.
 
+## 2026-12-10 – 1.4.1
+
+### Added
+
+- **MCP tools accept common parameter aliases.** `docs_symbol` accepts `symbol` for
+  `name`, `type_members` accepts `type` and `type_name` for `name`, and `lint_source`
+  accepts `path` for `filename`. Passing different values under a canonical name and
+  its alias returns a conflict error.
+  ([#182](https://github.com/keyfire/xbsl/pull/182))
+
 ## 2026-12-04 – 1.4.0
 
 ### Added
