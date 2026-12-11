@@ -837,6 +837,8 @@ protocol) and gets the session coordinates through `elemctl` (Console API `/acti
 session id generated on the client ties the adapter and the debuggee together through the
 1C:Element debug server.
 
+On a remote stand `debug-address` is the debug server's own loopback (`ws://127.0.0.1:…`). That address is right only for an adapter running on the stand. The adapter here runs on the developer machine, so it is given `client-debug-address`, the public WebSocket the browser already uses. The platform adapter reads the port from that URL as written and does not fill in 443, so a missing port is written in before the URL is passed on.
+
 > Until version 0.57 this was a separate extension, *XBSL Debug* (`keyfire.xbsl-debug`). It is
 > now part of this one. Deploy and debugging address the same application with the same elemctl,
 > and the split achieved only one thing: the credentials were asked for twice. Settings made for
