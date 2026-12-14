@@ -7,7 +7,7 @@
 // parameters runs the application without attaching, and a client breakpoint never stops.
 
 import * as assert from "assert";
-import { debuggeeUrl } from "../src/debugUrlCore";
+import { adapterDebugUri, debuggeeUrl } from "../src/debugUrlCore";
 
 let failed = 0;
 let passed = 0;
@@ -74,6 +74,54 @@ test("without a sign-in mode the address carries no sign-in parameter", () => {
   const q = params(debuggeeUrl(APP, "wss://element.example.com/debug", SESSION));
   assert.strictEqual(q.get("force_auth"), null);
   assert.strictEqual(q.get("auth-mode"), null);
+});
+
+test("a remote stand sends the adapter to the public socket, with the port written in", () => {
+  assert.strictEqual(
+    adapterDebugUri("ws://127.0.0.1:8080/", "wss://stand.example/debug"),
+    "wss://stand.example:443/debug"
+  );
+});
+
+test("a local server keeps the loopback address", () => {
+  assert.strictEqual(
+    adapterDebugUri("ws://127.0.0.1:8080/", "ws://127.0.0.1:8080/"),
+    "ws://127.0.0.1:8080/"
+  );
+});
+
+test("a routable server address is not replaced", () => {
+  assert.strictEqual(
+    adapterDebugUri("ws://10.0.0.5:8080/", "wss://stand.example/debug"),
+    "ws://10.0.0.5:8080/"
+  );
+});
+
+test("a missing client address leaves the server address", () => {
+  assert.strictEqual(adapterDebugUri("ws://127.0.0.1:8080/", ""), "ws://127.0.0.1:8080/");
+  assert.strictEqual(adapterDebugUri("ws://127.0.0.1:8080/", undefined), "ws://127.0.0.1:8080/");
+});
+
+test("localhost and ::1 are the stand's own loopback", () => {
+  assert.strictEqual(
+    adapterDebugUri("ws://localhost:8080/", "wss://stand.example/debug"),
+    "wss://stand.example:443/debug"
+  );
+  assert.strictEqual(
+    adapterDebugUri("ws://[::1]:8080/", "wss://stand.example/debug"),
+    "wss://stand.example:443/debug"
+  );
+  assert.strictEqual(
+    adapterDebugUri("ws://::1:8080/", "ws://stand.example/debug"),
+    "ws://stand.example:80/debug"
+  );
+});
+
+test("a port already present in the public address stays", () => {
+  assert.strictEqual(
+    adapterDebugUri("ws://127.0.0.1:8080/", "wss://stand.example:8443/debug"),
+    "wss://stand.example:8443/debug"
+  );
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

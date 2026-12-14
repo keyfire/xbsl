@@ -22,7 +22,7 @@ import { randomUUID } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { askAppId } from "./deploy";
-import { debuggeeUrl } from "./debugUrlCore";
+import { adapterDebugUri, debuggeeUrl } from "./debugUrlCore";
 
 const DEBUG_TYPE = "xbsl";
 
@@ -527,7 +527,7 @@ class XbslConfigurationProvider implements vscode.DebugConfigurationProvider {
         clientApplicationPath: config.clientApplicationPath ?? "",
         noDebug: config.noDebug ?? false,
         debugToken: debugInfo["debug-token"],
-        uri: debugInfo["debug-address"],
+        uri: adapterDebugUri(debugInfo["debug-address"], debugInfo["client-debug-address"]),
         sessionId,
         workspace: root,
         // The source map for external libraries; for the project's own modules the right
