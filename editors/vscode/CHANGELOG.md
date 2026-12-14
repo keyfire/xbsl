@@ -9,6 +9,17 @@
 > are in the [Russian changelog](https://github.com/keyfire/xbsl/blob/main/editors/vscode/CHANGELOG.ru.md).
 > See also the [note on names](README.md#navigation-and-completion).
 
+## 1.0.2
+
+2026-12-14.
+
+### Fixed
+
+- **Remote stand debugging connects to the public debug address.** On a remote stand,
+  `debug-address` points to the server's own loopback, which a local debug adapter cannot reach.
+  The extension now passes `client-debug-address` with an explicit port (`443` or `80`) while
+  keeping local and already routable addresses as is. ([#180](https://github.com/keyfire/xbsl/pull/180))
+
 ## 1.0.1
 
 2026-11-14.

@@ -17,7 +17,7 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 //
 // `debug-address` is where the debug server listens on the stand. On a remote stand that is
 // the stand's own loopback, and it is the right address only for an adapter running there.
-// This adapter runs on the developer machine, so it is given `client-debug-address` — the
+// This adapter runs on the developer machine, so it is given `client-debug-address` - the
 // public socket the browser already uses. A routable `debug-address` is left alone: the
 // adapter may be on the same host as the debug server.
 //
