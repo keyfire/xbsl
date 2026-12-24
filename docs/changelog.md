@@ -25,6 +25,22 @@ requests: an entry without such a link is unfinished, because the reader has no 
 to the code and the reasoning behind it. Internal identifiers of 1C:Element have no place in an
 entry either - say what the behaviour was, not which class name was compared.
 
+## 2026-12-24 – 1.4.2
+
+### Added
+
+- **The `xbsl` CLI now accepts `--compact` when checking sources.** With `--format json`,
+  it returns the same compact report as MCP `lint_paths(compact=true)` without `by_file`,
+  with a shortened `as_ci` block and a capped finding list. In text mode it prints errors
+  in full and replaces long warning lists with a per-rule summary table, combining cleanly
+  with `--as-ci` and `--since`.
+
+### Fixed
+
+- **Slow MCP calls no longer block parallel fast requests.** Every registered MCP tool
+  now runs in a worker thread instead of holding the asyncio event loop. A long `lint_paths`
+  run no longer stalls concurrent `docs_*` or `translate_*` calls until they time out.
+
 ## 2026-12-10 – 1.4.1
 
 ### Added
