@@ -68,6 +68,7 @@ import hashlib
 import os
 import re
 import sysconfig
+import threading
 import time
 from collections import Counter
 from pathlib import Path
@@ -177,8 +178,13 @@ _checked: tuple[float, str] | None = None
 #: The engine's own code files as `remember` found them: the check before a call (see
 #: `engine_sources_state`); None in a process that never took a start.
 _engine: _Sources | None = None
-#: The stale state a crash noted since the last `take_noted`.
+#: The stale state a crash noted since the last `take_noted` (kept per thread so concurrent
+#: MCP worker threads do not steal or clear each other's crash notes; `_noted` remains for
+#: fixture compatibility).
 _noted: dict | None = None
+_noted_local = threading.local()
+#: Guards mutable module freshness caches when MCP tools run concurrently in worker threads.
+_LOCK = threading.RLock()
 #: The folders the plugin check watches and their modification times at the last walk (see
 #: `plugins_state`); None in a process that never called `remember`.
 _marks: dict[str, int] | None = None
@@ -336,12 +342,13 @@ class _Sources:
 
     def now(self) -> str | None:
         """The digest of the files now; None when they cannot be walked."""
-        if self.found is not None and self.found != self.start:
-            return self.found
-        if (self.found is not None and time.monotonic() - self.walked < _SOURCES_TTL
-                and _folder_marks(list(self.marks)) == self.marks):
-            return self.found
-        return self._walk()
+        with _LOCK:
+            if self.found is not None and self.found != self.start:
+                return self.found
+            if (self.found is not None and time.monotonic() - self.walked < _SOURCES_TTL
+                    and _folder_marks(list(self.marks)) == self.marks):
+                return self.found
+            return self._walk()
 
 
 def _sources_found(digest: str) -> dict:
@@ -386,12 +393,13 @@ def remember() -> None:
     imported included, and from now on those readings are judged.
     """
     global _started, _checked, _engine, _marks, _plugins_found, _unsettled, _data_watched
-    _started, _checked = fingerprint(), None
-    _engine = _Sources(PACKAGE)
-    if not _engine.start:
-        _engine = None  # nothing to compare with: no verdict before a call
-    _marks, _plugins_found, _unsettled = _folder_marks(_watched()), None, False
-    _data_watched = True
+    with _LOCK:
+        _started, _checked = fingerprint(), None
+        _engine = _Sources(PACKAGE)
+        if not _engine.start:
+            _engine = None  # nothing to compare with: no verdict before a call
+        _marks, _plugins_found, _unsettled = _folder_marks(_watched()), None, False
+        _data_watched = True
 
 
 def _listed(versions: dict[str, str]) -> str:
@@ -427,15 +435,16 @@ def plugins_state() -> dict | None:
     the next check walks again.
     """
     global _marks, _plugins_found, _unsettled
-    if _marks is None:
-        return None
-    marks = _folder_marks(list(_marks))
-    if marks != _marks or _unsettled:
-        _marks = marks
-        _plugins_found = _compare_plugins()
-        now = time.time_ns()
-        _unsettled = any(mark >= 0 and now - mark < _SETTLE_NS for mark in marks.values())
-    return _plugins_found
+    with _LOCK:
+        if _marks is None:
+            return None
+        marks = _folder_marks(list(_marks))
+        if marks != _marks or _unsettled:
+            _marks = marks
+            _plugins_found = _compare_plugins()
+            now = time.time_ns()
+            _unsettled = any(mark >= 0 and now - mark < _SETTLE_NS for mark in marks.values())
+        return _plugins_found
 
 
 def sources_state() -> dict | None:
@@ -445,14 +454,15 @@ def sources_state() -> dict | None:
     None in a process that took no fingerprint. The verdict is reused for a few seconds.
     """
     global _checked
-    if _started is None:
+    with _LOCK:
+        if _started is None:
+            return None
+        now = time.monotonic()
+        if _checked is None or now - _checked[0] >= _SOURCES_TTL:
+            _checked = (now, fingerprint())
+        if _checked[1] != _started:
+            return _sources_found(_checked[1])
         return None
-    now = time.monotonic()
-    if _checked is None or now - _checked[0] >= _SOURCES_TTL:
-        _checked = (now, fingerprint())
-    if _checked[1] != _started:
-        return _sources_found(_checked[1])
-    return None
 
 
 def engine_sources_state() -> dict | None:
@@ -571,17 +581,16 @@ def crash_note() -> str:
 
     The state found is kept for `take_noted`: the MCP server writes it into its journal.
     """
-    global _noted
     found = state(sources=True)
     if found is None:
         return ""
-    _noted = found
+    _noted_local.value = found
     key = "freshness.data-crash" if found["reason"] == "data" else "freshness.crash"
     return i18n.t(key, state=describe(found))
 
 
 def take_noted() -> dict | None:
-    """The stale state a crash noted since the last call, once."""
-    global _noted
-    found, _noted = _noted, None
+    """The stale state a crash noted since the last call on this thread, once."""
+    found = getattr(_noted_local, "value", None)
+    _noted_local.value = None
     return found

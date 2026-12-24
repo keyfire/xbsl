@@ -56,6 +56,7 @@ usage: xbsl [paths] [options]       (no command: check the sources)
 | `--format {text,json,codeclimate}` | output format: text (default), json (machine-readable: diagnostics + summary) or codeclimate (a GitLab Code Quality report – the merge request widget) |
 | `--out FILE` | write the check report to a UTF-8 file without BOM instead of stdout (shell redirection on Windows adds a BOM that breaks JSON parsing); applies to every `--format` value |
 | `--summary` | print the counts by rule instead of the findings: the rule, its files and its findings, with the totals of the run below |
+| `--compact` | compact output: in json drop by_file, narrow as_ci and cap the finding list (same shape as compact in MCP lint_paths); in text print errors in full with a short finding list or per-rule counts |
 | `--since SINCE` | show findings in files changed since the merge base with this Git revision |
 | `--compare FILE` | compare the findings with the run saved in FILE and print only the difference: what appeared and what disappeared; this run is saved to the same file. The first run prints the counts, as `--summary` does |
 | `--stdin` | check a single buffer from stdin (for editor integration); `--filename` sets the file kind and the reported path |

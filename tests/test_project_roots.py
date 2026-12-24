@@ -150,6 +150,7 @@ def server(monkeypatch):
     fast.FastMCP = _StubMCP
     monkeypatch.setitem(sys.modules, "mcp", types.ModuleType("mcp"))
     monkeypatch.setitem(sys.modules, "mcp.server", types.ModuleType("mcp.server"))
+    monkeypatch.setitem(sys.modules, "mcp.server.mcpserver", None)
     monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", fast)
     sys.modules.pop("xbsl.mcp_server", None)
     yield importlib.import_module("xbsl.mcp_server")

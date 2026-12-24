@@ -15,8 +15,11 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
+
+_LOCK = threading.Lock()
 
 #: The number of lines kept when the journal is trimmed.
 KEEP_LINES = 500
@@ -44,11 +47,12 @@ def record(event: str, **fields: object) -> None:
     entry.update(fields)
     path = journal_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8", newline="") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        if path.stat().st_size > TRIM_AT_BYTES:
-            _trim(path)
+        with _LOCK:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8", newline="") as handle:
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            if path.stat().st_size > TRIM_AT_BYTES:
+                _trim(path)
     except OSError:
         pass
 

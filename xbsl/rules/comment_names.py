@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import bisect
 import re
+import threading
 from collections.abc import Iterable
 from contextlib import contextmanager
 from functools import lru_cache
@@ -249,7 +250,27 @@ def _is_code(prose: str) -> bool:
 
 
 #: The systems the project itself names besides the public ones, each as its words.
-_project_systems: tuple[tuple[str, ...], ...] = ()
+#: Process default set by `set_other_systems`; `other_systems` overrides it per thread so
+#: concurrent MCP runs over different projects do not interfere with each other.
+_default_systems: tuple[tuple[str, ...], ...] = ()
+_thread_systems = threading.local()
+
+
+def _normalize_systems(names: Iterable[str]) -> tuple[tuple[str, ...], ...]:
+    return tuple(dict.fromkeys(
+        tuple(name.split()) for name in names if name and name.split()
+    ))
+
+
+def _current_systems() -> tuple[tuple[str, ...], ...]:
+    override = getattr(_thread_systems, "value", None)
+    return _default_systems if override is None else override
+
+
+def __getattr__(name: str):
+    if name == "_project_systems":
+        return _current_systems()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def set_other_systems(names: Iterable[str]) -> None:
@@ -258,21 +279,19 @@ def set_other_systems(names: Iterable[str]) -> None:
     A name may take several words; it is matched in its case forms, and an abbreviation of up
     to three letters only as it is written.
     """
-    global _project_systems
-    _project_systems = tuple(dict.fromkeys(
-        tuple(name.split()) for name in names if name and name.split()
-    ))
+    global _default_systems
+    _default_systems = _normalize_systems(names)
 
 
 @contextmanager
 def other_systems(names: Iterable[str]):
-    """`set_other_systems` for the time of a block: one run of a server that lints many projects."""
-    previous = [" ".join(system) for system in _project_systems]
-    set_other_systems(names)
+    """`set_other_systems` for the time of a block on the current thread."""
+    previous = getattr(_thread_systems, "value", None)
+    _thread_systems.value = _normalize_systems(names)
     try:
         yield
     finally:
-        set_other_systems(previous)
+        _thread_systems.value = previous
 
 
 def _same_word(word: str, system_word: str) -> bool:
@@ -292,7 +311,7 @@ def _same_word(word: str, system_word: str) -> bool:
 
 def _is_other_system(name: str) -> bool:
     """Whether the name itself is a system the project declared."""
-    return any(len(system) == 1 and _same_word(name, system[0]) for system in _project_systems)
+    return any(len(system) == 1 and _same_word(name, system[0]) for system in _current_systems())
 
 
 def _next_to_other_system(prose: str, start: int) -> bool:
@@ -310,7 +329,7 @@ def _next_to_other_system(prose: str, start: int) -> bool:
     ]
     # A colon belongs to a word only inside `1С:Предприятие`; at the edge it is punctuation.
     texts = [word.group(0).strip(":") for word in words]
-    for system in _project_systems:
+    for system in _current_systems():
         for first in range(len(texts) - len(system) + 1):
             if first != at and all(
                 _same_word(texts[first + k], part) for k, part in enumerate(system)

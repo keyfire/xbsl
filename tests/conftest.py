@@ -49,6 +49,7 @@ def _no_data_read_yet(monkeypatch):
     # read and then changed would count against every later test; nor does the start one test
     # takes arm the check for the next.
     dataset.forget_reads()
+    freshness.take_noted()
     monkeypatch.setattr(freshness, "_data_watched", False)
 
 
@@ -175,6 +176,7 @@ def mcp_module(monkeypatch):
     fast.FastMCP = _FakeMCP
     monkeypatch.setitem(sys.modules, "mcp", types.ModuleType("mcp"))
     monkeypatch.setitem(sys.modules, "mcp.server", types.ModuleType("mcp.server"))
+    monkeypatch.setitem(sys.modules, "mcp.server.mcpserver", None)
     monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", fast)
     sys.modules.pop("xbsl.mcp_server", None)
     module = importlib.import_module("xbsl.mcp_server")

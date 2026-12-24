@@ -21,7 +21,7 @@ that change the baseline.
 `--list-rules`, `--where` (data root, source and versions), `--select`/`--enable`/`--ignore` (by
 rule id, rule group – the part of the id before `/` – or tier letter), `--fix`,
 `--baseline`/`--write-baseline`, `--element-version`, `--data-dir`, `--lang`,
-`--format text|json|codeclimate`, `--summary`/`--compare`.
+`--format text|json|codeclimate`, `--compact`, `--summary`/`--compare`.
 
 `--fix` applies available fixes to the files and reports remaining findings. It trims trailing
 whitespace, corrects typography characters (em dash to en dash, `…` to `...`, curly quotes and
@@ -62,12 +62,14 @@ the MCP server returns.
 The summary of that payload counts the findings by rule, by file and by severity - `by_rule`,
 `by_file` and `by_severity`, the last naming all three levels even at zero - so a run can be weighed
 without reading its list: which rules fire, in which files, and whether an error is among them. The
-MCP `lint_paths` tool carries the same keys, and with `compact` it answers with the summary, the
+MCP `lint_paths` tool carries the same keys, and with `compact` (or `--compact` in the CLI with
+`--format json`) it answers with the summary, the
 error-level findings whole and - while there are no more than ten findings in all - the list itself,
 one line each. Past that the list gives way to the count and a word on how to read the rest. Whatever
 the run found, a compact answer stays within 12,000 characters: past that it cuts the lists that
 grow with the run from their end, the error records among them, keeps every count and names each
-cut in `truncated`.
+cut in `truncated`. In CLI text mode, `--compact` prints errors in full and either up to ten
+non-info findings or the per-rule table, keeping info findings as a single count line.
 
 A project root is the folder containing its
 descriptor. Each root is checked separately, including multiple worktrees of one project and

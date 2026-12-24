@@ -491,6 +491,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=i18n.t("cli.help.summary"),
     )
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        help=i18n.t("cli.help.compact"),
+    )
     parser.add_argument("--since", help=i18n.t("cli.help.since"))
     parser.add_argument(
         "--compare",
@@ -1934,6 +1939,36 @@ def _part_line(check: _PartCheck) -> str:
     return line
 
 
+def _compact_text_lines(diagnostics: list) -> list[str]:
+    """Short text report for `xbsl --compact`: errors whole, short list or per-rule counts.
+
+    Mirrors report.compact(): info findings are counted rather than listed; up to
+    COMPACT_FINDINGS_LIMIT non-info findings are printed one per line, and past that limit
+    every error is printed in full followed by the per-rule table and a short hint.
+    """
+    ordered = sorted(diagnostics, key=lambda x: x.sort_key())
+    info = [d for d in ordered if d.severity.value == "info"]
+    shown = [d for d in ordered if d.severity.value != "info"]
+    errors = [d for d in shown if d.severity.value == "error"]
+    lines: list[str] = []
+    if len(shown) <= report.COMPACT_FINDINGS_LIMIT:
+        lines.extend(d.format() for d in shown)
+    else:
+        if errors:
+            lines.extend(d.format() for d in errors)
+            lines.append("")
+        lines.extend(rundiff.rule_table_lines(ordered))
+        lines.append(i18n.t(
+            "cli.compact-findings-hint", count=len(shown), limit=report.COMPACT_FINDINGS_LIMIT,
+        ))
+    if info:
+        lines.append(i18n.t(
+            "cli.compact-info-hint", count=len(info),
+            rules=report.tally([report.diag_dict(d) for d in info]),
+        ))
+    return lines
+
+
 def _brief_report(args, diagnostics, checked: int, active, selection: dict,
                   saved: rundiff.Run | None, suppressed: int | None) -> int:
     """The report of `--summary` and `--compare`: the counts by rule, or what changed.
@@ -2155,6 +2190,9 @@ def _check_main(argv: list[str]) -> int:
     if brief and clash:
         print(i18n.t("cli.summary-conflict", flag=clash), file=sys.stderr)
         return 2
+    if args.compact and args.format == "codeclimate":
+        print(i18n.t("cli.compact-conflict", flag="--format codeclimate"), file=sys.stderr)
+        return 2
     saved: rundiff.Run | None = None
     if args.compare is not None:
         # Read before the run: a file that cannot be compared with is refused before minutes
@@ -2316,13 +2354,22 @@ def _check_main(argv: list[str]) -> int:
                 payload["summary"]["as_ci"] = adopted.as_dict(hint=not args.as_ci_job)
             if checks[0].suppressed is not None:
                 payload["summary"].update(_baseline_record(checks[0]))
+        if args.compact:
+            payload = report.fit(report.compact(payload))
         _emit_report(json.dumps(payload, ensure_ascii=False), args.out)
     elif args.format == "codeclimate":
         # GitLab Code Quality report: the issue array on stdout, nothing on stderr.
         # Paths are made relative to the current directory - run from the repository root.
         _emit_report(json.dumps(report.codeclimate(diagnostics), ensure_ascii=False), args.out)
     else:
-        if args.out:
+        if args.compact:
+            lines = _compact_text_lines(diagnostics)
+            if args.out:
+                _emit_report("\n".join(lines), args.out)
+            else:
+                for line in lines:
+                    print(line)
+        elif args.out:
             lines = [d.format() for d in sorted(diagnostics, key=lambda x: x.sort_key())]
             _emit_report("\n".join(lines), args.out)
         else:

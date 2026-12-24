@@ -308,12 +308,15 @@ def short(diagnostics: list[Diagnostic], files: int) -> dict:
 _TALLY_RULES = 3
 
 
-def _tally(findings: list[dict]) -> str:
+def tally(findings: list[dict]) -> str:
     """The rules of the findings with their counts, the largest first: "rule ×5, rule ×1"."""
     counts = Counter(d["rule"] for d in findings).most_common()
     named = ", ".join(f"{rule} ×{count}" for rule, count in counts[:_TALLY_RULES])
     rest = len(counts) - _TALLY_RULES
     return named if rest <= 0 else named + ", " + i18n.t("report.more-rules", count=rest)
+
+
+_tally = tally
 
 
 def _compact_finding(d: dict) -> str:

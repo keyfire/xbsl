@@ -32,6 +32,7 @@ def test_mcp_adapter_registers_tools_and_lints(monkeypatch):
     fast.FastMCP = _FakeMCP
     monkeypatch.setitem(sys.modules, "mcp", types.ModuleType("mcp"))
     monkeypatch.setitem(sys.modules, "mcp.server", types.ModuleType("mcp.server"))
+    monkeypatch.setitem(sys.modules, "mcp.server.mcpserver", None)
     monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", fast)
     sys.modules.pop("xbsl.mcp_server", None)
 
@@ -53,6 +54,7 @@ def _with_stub(monkeypatch):
     fast.FastMCP = _FakeMCP
     monkeypatch.setitem(sys.modules, "mcp", types.ModuleType("mcp"))
     monkeypatch.setitem(sys.modules, "mcp.server", types.ModuleType("mcp.server"))
+    monkeypatch.setitem(sys.modules, "mcp.server.mcpserver", None)
     monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", fast)
     sys.modules.pop("xbsl.mcp_server", None)
     return importlib.import_module("xbsl.mcp_server")

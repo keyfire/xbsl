@@ -435,7 +435,7 @@ def test_lint_paths_with_compact_or_compare_asks_for_the_text_report(same, tmp_p
                                          compare="run.json"))
     compared = cli.build_parser().parse_args(_tail(words))
 
-    assert compact.format == "text" and compact.as_ci == ""
+    assert compact.format == "text" and compact.compact and compact.as_ci == ""
     assert compact.paths == [str(tmp_path / "a")]
     assert compared.format == "text" and compared.compare == str(tmp_path / "run.json")
 

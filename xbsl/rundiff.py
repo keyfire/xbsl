@@ -363,6 +363,12 @@ def _rules_apart(saved: Run, run: Run) -> tuple[set[str], set[str]]:
 # --- the text ------------------------------------------------------------------------------
 
 
+def rule_table_lines(diagnostics: list[Diagnostic]) -> list[str]:
+    """Per-rule counts table (rule, files, findings) without totals."""
+    rows = report.rule_table(diagnostics)
+    return _table(_headers("rule", "files", "findings"), rows) if rows else []
+
+
 def summary_lines(
     diagnostics: list[Diagnostic], *, checked: int, suppressed: int | None = None,
 ) -> list[str]:

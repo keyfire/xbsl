@@ -55,6 +55,7 @@ import site
 import sys
 import sysconfig
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -120,6 +121,7 @@ _CARRIED = (
 
 #: The folder holding the data of refused calls (see _stage); made on first use.
 _staged_in: str | None = None
+_STAGE_LOCK = threading.Lock()
 #: The file name extensions a staged file keeps, so a person can tell its kind.
 _SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,16}")
 
@@ -244,17 +246,19 @@ def _folder() -> str:
     and a command given out now has to find its folder in place.
     """
     global _staged_in
+    with _STAGE_LOCK:
+        try:
+            if _staged_in is None or not os.path.isdir(_staged_in):
+                sweep_old_folders()
+                _staged_in = tempfile.mkdtemp(prefix=_FOLDER_PREFIX)
+        except OSError:
+            return ""
+        folder = _staged_in
     try:
-        if _staged_in is None or not os.path.isdir(_staged_in):
-            sweep_old_folders()
-            _staged_in = tempfile.mkdtemp(prefix=_FOLDER_PREFIX)
-    except OSError:
-        return ""
-    try:
-        os.utime(_staged_in)
+        os.utime(folder)
     except OSError:
         pass  # an old time only lets the next server take the folder a little earlier
-    return _staged_in
+    return folder
 
 
 def _stage(data: bytes, suffix: str) -> str:
@@ -384,9 +388,11 @@ def _lint_paths(arguments: dict) -> Built:
     if arguments.get("compare"):
         # A report of its own, in text: the CLI refuses a second format beside it.
         argv += _option("--compare", _under(base, arguments["compare"]))
-    elif not arguments.get("compact"):
-        # Without `compact` the whole report; with it the text of the CLI - every finding one
-        # line and the summary under them, which is what the short answer holds.
+    elif arguments.get("compact"):
+        # Short output in text mode: errors in full and a capped list or per-rule table.
+        argv.append("--compact")
+    else:
+        # Without `compact` the whole JSON report.
         argv += ["--format", "json"]
     return [Run(tuple(argv))], ""
 

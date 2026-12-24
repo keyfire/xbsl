@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from functools import lru_cache
 from pathlib import Path
 
@@ -180,6 +181,7 @@ def _stamp(path: Path) -> int | None:
 #: current; a module that took its constants from a file at import (the pairs of terms.json
 #: feed a few) still holds what the file said then, and so does the process.
 _READS: dict[tuple[str, str, str], tuple[int, int] | None] = {}
+_LOCK = threading.RLock()
 
 
 def data_path(root: str, version: str, name: str) -> str:
@@ -203,38 +205,43 @@ def file_mark(path: str | os.PathLike[str]) -> tuple[int, int] | None:
 def _look(root: str, version: str, name: str) -> tuple[int, int] | None:
     """The mark of a data file now, noted as read unless an earlier reading of it was noted."""
     mark = file_mark(data_path(root, version, name))
-    _READS.setdefault((root, version, name), mark)
+    with _LOCK:
+        _READS.setdefault((root, version, name), mark)
     return mark
 
 
 def data_reads() -> dict[tuple[str, str, str], tuple[int, int] | None]:
     """What this process read of the data and what the disk held then (see _READS)."""
-    return dict(_READS)
+    with _LOCK:
+        return dict(_READS)
 
 
 def forget_reads() -> None:
     """Forget every reading: for a test that stands for a new process."""
-    _READS.clear()
+    with _LOCK:
+        _READS.clear()
 
 
 def _drop_if_stale(root: str) -> None:
     """Clear every cache when any file read for this root changed on disk since."""
-    for (r, version, name), stamp in list(_FILE_STAMPS.items()):
-        if r != root:
-            continue
-        if _stamp(Path(r) / version / name if version else Path(r) / name) != stamp:
-            _clear_caches()
-            return
+    with _LOCK:
+        for (r, version, name), stamp in list(_FILE_STAMPS.items()):
+            if r != root:
+                continue
+            if _stamp(Path(r) / version / name if version else Path(r) / name) != stamp:
+                _clear_caches()
+                return
 
 
 def _clear_caches() -> None:
-    _load_cached.cache_clear()
-    _discovered_root.cache_clear()
-    _index_cached.cache_clear()
-    _FILE_STAMPS.clear()
-    _MISSING.clear()
-    for hook in _RESET_HOOKS:
-        hook()
+    with _LOCK:
+        _load_cached.cache_clear()
+        _discovered_root.cache_clear()
+        _index_cached.cache_clear()
+        _FILE_STAMPS.clear()
+        _MISSING.clear()
+        for hook in _RESET_HOOKS:
+            hook()
 
 
 def set_data_root(path: str | os.PathLike[str] | None) -> None:
@@ -560,12 +567,14 @@ def load_optional(name: str, version: str | None = None) -> dict | None:
     degrades to what it knows without it, and a broken file is the run's own report to make.
     """
     key = (str(data_root()), version or "", name)
-    if key in _MISSING:
-        return None
+    with _LOCK:
+        if key in _MISSING:
+            return None
     try:
         return load_json(name, version)
     except (DatasetError, OSError):
-        _MISSING.add(key)
+        with _LOCK:
+            _MISSING.add(key)
         return None
 
 

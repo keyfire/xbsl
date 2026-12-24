@@ -24,13 +24,20 @@ from xbsl import mcp_supervisor
 mcp_supervisor.hand_over_from_old_stub()
 
 import argparse
+import asyncio
 import difflib
 import functools
 import inspect
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
+
+try:
+    import anyio
+except ImportError:  # pragma: no cover - optional when the mcp extra is absent
+    anyio = None  # type: ignore[assignment]
 
 from xbsl import __version__
 from xbsl import (
@@ -122,14 +129,16 @@ mcp = _new_server()
 _ANSWER_WHEN_STALE = frozenset({"version_info"})
 #: The stale states already written into the journal: one record per state, not per call.
 _journaled: set[tuple[str, str, str]] = set()
+_JOURNAL_LOCK = threading.Lock()
 
 
 def _journal_stale(found: dict, tool: str, error: str = "") -> None:
     # A change of the sources keeps the number: its fingerprint tells one change from the next.
     key = (found["reason"], found["on_disk"], found.get("fingerprint", ""))
-    if key in _journaled:
-        return
-    _journaled.add(key)
+    with _JOURNAL_LOCK:
+        if key in _journaled:
+            return
+        _journaled.add(key)
     mcpjournal.record("stale", tool=tool, **found, **({"error": error[:500]} if error else {}))
 
 
@@ -208,18 +217,37 @@ def _stale_guard(fn):
     return call
 
 
+def _offload_to_thread(fn, target):
+    """Wrap a sync tool so the MCP event loop runs it in a worker thread.
+
+    FastMCP/MCPServer executes plain `def` tools synchronously on the asyncio event loop, so
+    a slow call like `lint_paths` blocks every concurrent request until it finishes. Offloading
+    to a worker thread keeps the event loop responsive while preserving `fn`'s signature,
+    annotations, docstring and `__wrapped__` pointer for Pydantic schema generation.
+    """
+
+    @functools.wraps(fn)
+    async def async_tool(*args, **kwargs):
+        if anyio is not None:
+            return await anyio.to_thread.run_sync(functools.partial(target, *args, **kwargs))
+        return await asyncio.to_thread(target, *args, **kwargs)
+
+    return async_tool
+
+
 def _guarded_registration(register):
-    """`mcp.tool` that puts the stale-engine check in front of every tool it registers.
+    """`mcp.tool` that puts the stale-engine check and thread offload in front of every tool.
 
     The module keeps the plain function under its name - the tests and the tools that call one
-    another reach the code itself; the server holds the guarded one.
+    another reach the code itself; the server holds the async guarded wrapper.
     """
 
     def tool(*args, **kwargs):
         decorate = register(*args, **kwargs)
 
         def apply(fn):
-            decorate(fn if fn.__name__ in _ANSWER_WHEN_STALE else _stale_guard(fn))
+            target = fn if fn.__name__ in _ANSWER_WHEN_STALE else _stale_guard(fn)
+            decorate(_offload_to_thread(fn, target))
             return fn
 
         return apply

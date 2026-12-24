@@ -539,6 +539,30 @@ _CORE_MESSAGES = {
         "en": "print the counts by rule instead of the findings: the rule, its files and its "
               "findings, with the totals of the run below",
     },
+    "cli.help.compact": {
+        "ru": "краткий вывод: в JSON убрать by_file, сократить as_ci и ограничить список находок "
+              "(как compact в MCP lint_paths); в тексте вывести ошибки целиком и короткий список "
+              "находок либо сводку по правилам",
+        "en": "compact output: in json drop by_file, narrow as_ci and cap the finding list "
+              "(same shape as compact in MCP lint_paths); in text print errors in full with a "
+              "short finding list or per-rule counts",
+    },
+    "cli.compact-conflict": {
+        "ru": "--compact не сочетается с {flag}",
+        "en": "--compact does not combine with {flag}",
+    },
+    "cli.compact-findings-hint": {
+        "ru": "находок: {count} (больше предела {limit} для --compact) – уберите --compact "
+              "для полного списка",
+        "en": "{count} findings (over the {limit} limit for --compact) - omit --compact "
+              "for the full list",
+    },
+    "cli.compact-info-hint": {
+        "ru": "находки уровня info сосчитаны, но не перечислены: {count} ({rules}) – уберите "
+              "--compact для полного списка",
+        "en": "info findings are counted, not listed: {count} ({rules}) - omit --compact "
+              "for the full list",
+    },
     "cli.help.compare": {
         "ru": "сравнить находки с запуском, сохранённым в ФАЙЛ, и вывести только разницу: что "
               "появилось и что исчезло; этот запуск сохраняется в тот же файл. Первый запуск "

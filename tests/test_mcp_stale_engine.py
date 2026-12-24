@@ -20,6 +20,7 @@ No Element data and no live server: the package on disk is a folder of the test'
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
@@ -162,9 +163,15 @@ def test_a_rule_crash_after_a_pull_between_releases_names_the_restart(disk):
 # -- the MCP server -----------------------------------------------------------------------------
 
 
+def _call_tool(tool, *args, **kwargs):
+    """Run a registered MCP tool (async wrapper) synchronously from a test."""
+    result = tool(*args, **kwargs)
+    return asyncio.run(result) if inspect.isawaitable(result) else result
+
+
 def _lint(mcp_module):
     """lint_paths as the server holds it - behind the check."""
-    return mcp_module.mcp.tools["lint_paths"]
+    return lambda *args, **kwargs: _call_tool(mcp_module.mcp.tools["lint_paths"], *args, **kwargs)
 
 
 def test_a_fresh_engine_lets_the_call_through(mcp_module, disk):
@@ -194,7 +201,7 @@ def test_every_tool_but_version_info_is_behind_the_check(mcp_module, disk):
         if name == "version_info":
             continue
         assert tool.__wrapped__ is getattr(mcp_module, name), name
-    info = mcp_module.mcp.tools["version_info"]()
+    info = _call_tool(mcp_module.mcp.tools["version_info"])
     assert info["engine"] == freshness.__version__ and info["engine_on_disk"] == "9.9.9"
     assert info["stale"]["on_disk"] == "9.9.9" and "Перезапустите" in info["stale"]["message"]
 
@@ -235,7 +242,9 @@ def test_a_refused_lint_source_saves_its_text_for_the_stdin_of_the_command(mcp_m
     _update(disk, "9.9.9")
     content = "метод Ф()\r\n;\n"
 
-    answer = mcp_module.mcp.tools["lint_source"](filename="Задачи.xbsl", content=content)
+    answer = _call_tool(
+        mcp_module.mcp.tools["lint_source"], filename="Задачи.xbsl", content=content,
+    )
 
     words = _words(answer["cli"])
     staged = words[words.index("<") + 1]
@@ -261,7 +270,7 @@ def test_every_guarded_tool_can_answer_with_a_refusal(mcp_module):
 def test_a_tool_without_a_cli_counterpart_is_refused_as_before(mcp_module, disk):
     _update(disk, "9.9.9")
 
-    answer = mcp_module.mcp.tools["docs_search"](query="Массив")
+    answer = _call_tool(mcp_module.mcp.tools["docs_search"], query="Массив")
 
     assert set(answer) == {"error", "stale"}
     assert answer["error"] == i18n.t("freshness.refusal", state=freshness.describe(
